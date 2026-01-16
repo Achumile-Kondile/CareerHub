@@ -1,0 +1,180 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Applications - Admin</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&display=swap" rel="stylesheet">
+  <style>body{font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif}</style>
+</head>
+<body class="p-6 bg-gray-50">
+  <div class="container mx-auto">
+    <script>
+      // Redirect to login if not admin
+      (function(){
+        try {
+          const current = JSON.parse(localStorage.getItem('currentUser') || 'null');
+          if (!current || current.role !== 'admin') {
+            // preserve intended page
+            window.location.href = 'login.html?next=admin.html';
+          }
+        } catch (e) {
+          window.location.href = 'login.html?next=admin.html';
+        }
+      })();
+    </script>
+    <h1 class="text-2xl font-bold mb-4">Applications (Local & Server)</h1>
+    <div id="authNotice" class="mb-4"></div>
+    <div class="mb-4 flex gap-2">
+      <button id="loadLocal" class="px-3 py-2 bg-blue-600 text-white rounded">Load Local</button>
+      <button id="loadServer" class="px-3 py-2 border rounded" >Fetch Server</button>
+      <button id="exportCsv" class="px-3 py-2 border rounded">Export CSV</button>
+      <div class="ml-2 flex items-center gap-2">
+        <input id="serverTokenInput" placeholder="Server token" class="p-2 border rounded" style="min-width:220px" />
+        <button id="saveServerToken" class="px-3 py-2 bg-green-600 text-white rounded">Save</button>
+        <button id="getJwt" class="px-3 py-2 border rounded">Get JWT</button>
+        <button id="validateServerToken" class="px-3 py-2 border rounded">Validate</button>
+        <span id="tokenStatus" class="text-sm"></span>
+        <div id="jwtControls" class="ml-4 flex items-center gap-2">
+          <button id="copyJwtBtn" class="px-3 py-2 border rounded">Copy JWT</button>
+          <button id="clearJwtBtn" class="px-3 py-2 border rounded">Clear JWT</button>
+          <span id="jwtIndicator" class="text-sm text-gray-600"></span>
+        </div>
+      </div>
+    </div>
+
+    <div id="list" class="bg-white rounded shadow p-4"></div>
+  </div>
+
+  <script>
+    function render(list) {
+      const container = document.getElementById('list');
+      if (!list || list.length === 0) { container.innerHTML = '<p class="text-gray-600">No applications</p>'; return; }
+      container.innerHTML = '<table class="w-full text-sm"><thead><tr class="text-left"><th>Job ID</th><th>Name</th><th>Email</th><th>Resume</th><th>Other Files</th><th>Cover</th><th>When</th></tr></thead><tbody>' + list.map(a=>`<tr class="border-t"><td>${a.jobId}</td><td>${a.name}</td><td>${a.email}</td><td>${a.resume||''}</td><td>${(a.otherFiles||[]).join(', ')}</td><td>${a.cover||''}</td><td>${new Date(a.appliedAt).toLocaleString()}</td></tr>`).join('') + '</tbody></table>';
+    }
+
+    function ensureAdmin() {
+      const current = JSON.parse(localStorage.getItem('currentUser') || 'null');
+      const notice = document.getElementById('authNotice');
+      if (!current || current.role !== 'admin') {
+        notice.innerHTML = '<div class="bg-yellow-50 border border-yellow-200 p-3 rounded">You must be logged in as an admin to view server applications. <a href="login.html" class="text-blue-600 underline">Log in</a></div>';
+        return false;
+      }
+      notice.innerHTML = `<div class="text-sm text-gray-700">Logged in as <strong>${current.name}</strong> (<em>${current.email}</em>) - <a id="logoutLink" href="#" class="text-blue-600 underline">Logout</a></div>`;
+      document.getElementById('logoutLink').addEventListener('click', (e)=>{ e.preventDefault(); localStorage.removeItem('currentUser'); window.location.reload(); });
+      return true;
+    }
+
+    document.getElementById('loadLocal').addEventListener('click', () => {
+      if (!ensureAdmin()) return;
+      const apps = JSON.parse(localStorage.getItem('applications') || '[]');
+      render(apps);
+    });
+
+    // Save server token to localStorage for convenience
+    const serverTokenInput = document.getElementById('serverTokenInput');
+    const saved = localStorage.getItem('serverToken');
+    if (saved) serverTokenInput.value = saved;
+    document.getElementById('saveServerToken').addEventListener('click', () => {
+      const v = serverTokenInput.value.trim();
+      if (!v) { alert('Enter a token to save'); return; }
+      localStorage.setItem('serverToken', v);
+      alert('Server token saved to localStorage');
+    });
+    document.getElementById('validateServerToken').addEventListener('click', async () => {
+      const status = document.getElementById('tokenStatus');
+      const jwtStored = localStorage.getItem('serverJwt') || '';
+      const token = serverTokenInput.value.trim() || localStorage.getItem('serverToken') || '';
+      if (!token && !jwtStored) { status.innerText = 'No token or JWT'; status.style.color = 'orange'; return; }
+      status.innerText = 'Validating...'; status.style.color = 'black';
+      try {
+        const headers = {};
+        if (jwtStored) headers['Authorization'] = 'Bearer ' + jwtStored;
+        else headers['x-admin-token'] = token;
+        const res = await fetch('http://localhost:3001/validate-token', { headers });
+        if (res.status === 401) { status.innerText = 'Invalid token/JWT'; status.style.color = 'red'; return; }
+        const data = await res.json();
+        if (data && data.ok) { status.innerText = `OK`; status.style.color = 'green'; } else { status.innerText = 'Server error'; status.style.color = 'red'; }
+      } catch (e) { status.innerText = 'Failed to contact server'; status.style.color = 'red'; }
+    });
+
+    // Get a JWT from the server by exchanging the raw token
+    document.getElementById('getJwt').addEventListener('click', async () => {
+      const token = serverTokenInput.value.trim() || localStorage.getItem('serverToken') || '';
+      if (!token) return alert('No server token to exchange for a JWT');
+      try {
+        const res = await fetch('http://localhost:3001/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) });
+        const data = await res.json();
+        if (res.ok && data.jwt) {
+          localStorage.setItem('serverJwt', data.jwt);
+          alert('JWT received and saved to localStorage (serverJwt). You can now use Fetch Server which prefers JWT.');
+        } else {
+          alert('Failed to get JWT: ' + (data.error || 'unknown'));
+        }
+      } catch (e) { alert('Request failed: ' + e.message); }
+    });
+
+    // Add copy and clear buttons behavior
+    const copyBtn = document.createElement('button'); copyBtn.innerText = 'Copy'; copyBtn.className = 'px-3 py-2 border rounded';
+    const clearBtn = document.createElement('button'); clearBtn.innerText = 'Clear'; clearBtn.className = 'px-3 py-2 border rounded';
+    serverTokenInput.parentNode.appendChild(copyBtn);
+    serverTokenInput.parentNode.appendChild(clearBtn);
+    copyBtn.addEventListener('click', async () => {
+      const t = serverTokenInput.value.trim() || localStorage.getItem('serverToken') || '';
+      if (!t) { alert('No token to copy'); return; }
+      try { await navigator.clipboard.writeText(t); alert('Token copied to clipboard'); } catch (e) { prompt('Copy this token', t); }
+    });
+    clearBtn.addEventListener('click', () => { serverTokenInput.value = ''; localStorage.removeItem('serverToken'); document.getElementById('tokenStatus').innerText = ''; });
+
+    // JWT copy/clear and indicator
+    const copyJwtBtn = document.getElementById('copyJwtBtn');
+    const clearJwtBtn = document.getElementById('clearJwtBtn');
+    const jwtIndicator = document.getElementById('jwtIndicator');
+    function refreshJwtIndicator(){
+      const j = localStorage.getItem('serverJwt');
+      jwtIndicator.innerText = j ? `JWT stored (${j.length} chars)` : 'No JWT stored';
+    }
+    refreshJwtIndicator();
+    copyJwtBtn.addEventListener('click', async () => {
+      const j = localStorage.getItem('serverJwt') || '';
+      if (!j) { alert('No JWT stored'); return; }
+      try { await navigator.clipboard.writeText(j); alert('JWT copied'); } catch (e) { prompt('Copy JWT', j); }
+    });
+    clearJwtBtn.addEventListener('click', () => { localStorage.removeItem('serverJwt'); refreshJwtIndicator(); alert('JWT cleared'); });
+
+    // Auto-validate token on page load if present
+    (async function autoValidate(){
+      const pre = serverTokenInput.value.trim() || localStorage.getItem('serverToken') || '';
+      if (!pre) return;
+      document.getElementById('validateServerToken').click();
+    })();
+
+    document.getElementById('loadServer').addEventListener('click', async () => {
+      if (!ensureAdmin()) return;
+      try {
+        const jwtStored = localStorage.getItem('serverJwt');
+        const token = localStorage.getItem('serverToken') || serverTokenInput.value.trim();
+        const headers = {};
+        if (jwtStored) headers['Authorization'] = 'Bearer ' + jwtStored;
+        else if (token) headers['x-admin-token'] = token;
+        else return alert('No server token or JWT configured. Use Save/Get JWT to set one.');
+        const res = await fetch('http://localhost:3001/applications', { headers });
+        if (res.status === 401) { alert('Unauthorized: server rejected token/JWT'); return; }
+        const data = await res.json();
+        if (data.ok) render(data.applications); else alert('Server error');
+      } catch (e) { alert('Failed to fetch server: ' + e.message); }
+    });
+
+    document.getElementById('exportCsv').addEventListener('click', () => {
+      const apps = JSON.parse(localStorage.getItem('applications') || '[]');
+      if (!apps.length) { alert('No local applications to export'); return; }
+      const rows = [['jobId','name','email','resume','otherFiles','cover','appliedAt']].concat(apps.map(a=>[a.jobId,a.name,a.email,a.resume,(a.otherFiles||[]).join('|'),(a.cover||''),a.appliedAt]));
+      const csv = rows.map(r=>r.map(c=>`"${String(c).replace(/"/g,'""')}"`).join(',')).join('\n');
+      const blob = new Blob([csv], {type: 'text/csv'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href = url; a.download = 'applications.csv'; a.click(); URL.revokeObjectURL(url);
+    });
+  </script>
+</body>
+</html>
